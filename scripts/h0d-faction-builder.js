@@ -2040,7 +2040,7 @@ async function buildFactionActor(archetypeKey,{loadoutKey=null,mode="update",vis
   // H0D-01B P0 : conserver l'Actor existant et ses Items jusqu'à une
   // maintenance vérifiable. Le mode create indépendant n'est pas concerné.
   const findExisting=()=>mode==="create"?null:Array.from(game.actors??[]).find(a=>a.getFlag(MODULE_ID,"generated")===true && a.getFlag(MODULE_ID,"buildKey")===buildKey);
-  let actor=findExisting();
+  let actor=mode==="create"?null:findExisting();
   if(actor && mode==="skip") return actor;
   if(actor) throw new Error("H0D P0 : reconstruction d'un Actor existant suspendue ; utiliser Ignorer ou Créer une instance indépendante.");
 

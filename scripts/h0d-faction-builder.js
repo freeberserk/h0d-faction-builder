@@ -2034,28 +2034,26 @@ async function buildFactionActor(archetypeKey,{loadoutKey=null,mode="update",vis
   if(chosenLoadout?.archetypeKey && chosenLoadout.archetypeKey !== archetypeKey) throw new Error("Ce loadout n’appartient pas à cet archétype.");
   if(chosenLoadout?.factionKey && chosenLoadout.factionKey !== arch.factionKey) throw new Error("Ce loadout n’appartient pas à cette faction.");
 
+  const baseBuildKey=`${archetypeKey}::${chosenLoadout?.key??"default"}`;
+  // Chaque clic Créer donne une instance indépendante ; aucune fiche précédente modifiée.
+  const buildKey=mode==="create"?baseBuildKey+"::"+foundry.utils.randomID():baseBuildKey;
+  // H0D-01B P0 : conserver l'Actor existant et ses Items jusqu'à une
+  // maintenance vérifiable. Le mode create indépendant n'est pas concerné.
+  const findExisting=()=>mode==="create"?null:Array.from(game.actors??[]).find(a=>a.getFlag(MODULE_ID,"generated")===true && a.getFlag(MODULE_ID,"buildKey")===buildKey);
+  let actor=mode==="create"?null:findExisting();
+  if(actor && mode==="skip") return actor;
+  if(actor) throw new Error("H0D P0 : reconstruction d'un Actor existant suspendue ; utiliser Ignorer ou Créer une instance indépendante.");
+
   const actorTemplate=template(TEMPLATE_KEYS.actor);
   const root=await ensureFolder(ROOT_FOLDER);
   const factionFolder=await ensureFolder(faction.folder||faction.label,root.id);
   const threat=Number(arch.actor?.props?.H0D_Creature_Menace??0);
   const threatFolder=await ensureFolder(`Menace ${threat}`,factionFolder.id);
-  const baseBuildKey=`${archetypeKey}::${chosenLoadout?.key??"default"}`;
-  // Chaque clic Créer donne une instance indépendante ; aucune fiche précédente modifiée.
-  const buildKey=mode==="create"?baseBuildKey+"::"+foundry.utils.randomID():baseBuildKey;
-
-  let actor=mode==="create"?null:Array.from(game.actors??[]).find(a=>a.getFlag(MODULE_ID,"generated")===true && a.getFlag(MODULE_ID,"buildKey")===buildKey);
+  // Relecture après les attentes ; ne constitue pas un verrou multijoueur.
+  actor=findExisting();
   if(actor && mode==="skip") return actor;
-  if(actor && mode==="replace"){ await actor.delete(); actor=null; }
-
+  if(actor) throw new Error("H0D P0 : un Actor correspondant est apparu pendant la préparation ; relancer après contrôle MJ.");
   const oldImages=new Map();
-  if(actor){
-    for(const i of actor.items??[]){
-      if(i.getFlag(MODULE_ID,"generated")!==true) continue;
-      oldImages.set(`${i.getFlag(MODULE_ID,"kind")}::${i.getFlag(MODULE_ID,"entryKey")}`,i.img);
-    }
-    const generated=Array.from(actor.items??[]).filter(i=>i.getFlag(MODULE_ID,"generated")===true);
-    if(generated.length) await actor.deleteEmbeddedDocuments("Item",generated.map(i=>i.id));
-  }
 
   const baseName=(arch.allLoadouts?.length>1 && chosenLoadout)?arch.label+" — "+chosenLoadout.label:arch.label;
   const instanceCount=mode==="create"?Array.from(game.actors??[]).filter(a=>a.getFlag(MODULE_ID,"generated")===true&&a.getFlag(MODULE_ID,"archetypeKey")===archetypeKey).length:0;

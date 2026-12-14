@@ -85,6 +85,16 @@ export async function installCouncilUnique({
         throw new Error("Référence absente ou non prête dans H0D Catalogue : "+item.catalogueKey);
       canonicalItems.set(item.key,definition);
     }
+    // Prepare the very same canonical + runtime properties used after creation.
+    const plannedItems=e.items.map(source=>{
+      const definition=canonicalItems.get(source.key);
+      const props=definition
+        ? {...clone(definition.props),...clone(source.runtimeProps??{})}
+        : source.props;
+      const tpl=template({weapon:"item-arme",armor:"item-armure",object:"item-objet"}[source.kind]);
+      if(!tpl)throw new Error("Template manquant : "+source.kind);
+      return {source,props,tpl,payload:itemData(source,source.kind,null,props)};
+    });
     const folder=await councilFolder();
     const token=clone(t.prototypeToken??{});
     token.name=e.name;token.actorLink=false;
@@ -105,18 +115,12 @@ export async function installCouncilUnique({
       await forceTemplateAndProps(actor,t,{...perceptionProps,...e.actor.props});
       // Construction des 52 équipements à partir des templates courants.
       // Aucun cache CSB issu de l'ancien export n'est réutilisé.
-      const payload=e.items.map(item=>itemData(item,item.kind));
+      const payload=plannedItems.map(item=>item.payload);
       const createdItems=await actor.createEmbeddedDocuments("Item",payload);
       if(createdItems.length!==e.items.length)throw new Error("Tous les objets du Conseil n'ont pas été créés.");
       for(let i=0;i<createdItems.length;i++){
-        const doc=createdItems[i],source=e.items[i];
-        const tpl=template({weapon:"item-arme",armor:"item-armure",object:"item-objet"}[source.kind]);
-        if(!tpl)throw new Error("Template manquant : "+source.kind);
-        const definition=canonicalItems.get(source.key);
-        const props=definition
-          ? {...clone(definition.props),...clone(source.runtimeProps??{})}
-          : source.props;
-        await forceTemplateAndProps(doc,tpl,props);
+        const doc=createdItems[i],{source,props,tpl}=plannedItems[i];
+        await forceTemplateAndProps(doc,tpl,props,source.kind);
       }
       return actor;
     }catch(err){

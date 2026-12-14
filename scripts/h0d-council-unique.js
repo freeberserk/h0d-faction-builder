@@ -27,6 +27,41 @@ export function isLegacyCouncilActor(actor,entry) {
   return (LEGACY_COUNCIL_NAMES[entry.key]??[]).some(name=>normalized(name)===actual);
 }
 
+// Match every returned Item before writing any of their final properties.
+function councilEquipmentIdentity(kind,key){
+    if(!["weapon","armor","object"].includes(kind)||typeof key!=="string"||!key.trim())
+      throw new Error("H0D Conseil : identité d'équipement absente ou invalide.");
+    return JSON.stringify([kind,key]);
+}
+function indexCouncilPlans(moduleId,plannedItems){
+  const identity=councilEquipmentIdentity;
+  const expected=new Map();
+  for(const plan of plannedItems){
+    const signature=identity(plan.source.kind,plan.source.key);
+    if(expected.has(signature))throw new Error("H0D Conseil : identité de référence dupliquée : "+signature);
+    const flags=plan.payload?.flags?.[moduleId];
+    if(identity(flags?.kind,flags?.entryKey)!==signature)
+      throw new Error("H0D Conseil : identité du payload incohérente : "+signature);
+    expected.set(signature,plan);
+  }
+  return expected;
+}
+export function matchCouncilItems(moduleId, plannedItems, createdItems) {
+  const identity=councilEquipmentIdentity;
+  const expected=indexCouncilPlans(moduleId,plannedItems);
+  if(createdItems.length!==expected.size)
+    throw new Error("Tous les objets du Conseil n'ont pas été créés.");
+  const matched=new Map(), ids=new Set();
+  for(const doc of createdItems){
+    const signature=identity(doc.getFlag?.(moduleId,"kind"),doc.getFlag?.(moduleId,"entryKey"));
+    if(!expected.has(signature)||matched.has(signature)||!doc.id||ids.has(doc.id))
+      throw new Error("H0D Conseil : identité d'Item créé inconnue ou dupliquée : "+signature);
+    matched.set(signature,doc);
+    ids.add(doc.id);
+  }
+  return Array.from(expected,([signature,plan])=>({doc:matched.get(signature),plan}));
+}
+
 export async function installCouncilUnique({
   moduleId,rootFolder,templateState,template,actorTemplateKey,
   clone,ensureFolder,systemFromTemplate,forceTemplateAndProps,itemData,notify,
@@ -85,6 +120,17 @@ export async function installCouncilUnique({
         throw new Error("Référence absente ou non prête dans H0D Catalogue : "+item.catalogueKey);
       canonicalItems.set(item.key,definition);
     }
+    // Prepare the very same canonical + runtime properties used after creation.
+    const plannedItems=e.items.map(source=>{
+      const definition=canonicalItems.get(source.key);
+      const props=definition
+        ? {...clone(definition.props),...clone(source.runtimeProps??{})}
+        : source.props;
+      const tpl=template({weapon:"item-arme",armor:"item-armure",object:"item-objet"}[source.kind]);
+      if(!tpl)throw new Error("Template manquant : "+source.kind);
+      return {source,props,tpl,payload:itemData(source,source.kind,null,props)};
+    });
+    indexCouncilPlans(moduleId,plannedItems);
     const folder=await councilFolder();
     const token=clone(t.prototypeToken??{});
     token.name=e.name;token.actorLink=false;
@@ -105,18 +151,11 @@ export async function installCouncilUnique({
       await forceTemplateAndProps(actor,t,{...perceptionProps,...e.actor.props});
       // Construction des 52 équipements à partir des templates courants.
       // Aucun cache CSB issu de l'ancien export n'est réutilisé.
-      const payload=e.items.map(item=>itemData(item,item.kind));
+      const payload=plannedItems.map(item=>item.payload);
       const createdItems=await actor.createEmbeddedDocuments("Item",payload);
-      if(createdItems.length!==e.items.length)throw new Error("Tous les objets du Conseil n'ont pas été créés.");
-      for(let i=0;i<createdItems.length;i++){
-        const doc=createdItems[i],source=e.items[i];
-        const tpl=template({weapon:"item-arme",armor:"item-armure",object:"item-objet"}[source.kind]);
-        if(!tpl)throw new Error("Template manquant : "+source.kind);
-        const definition=canonicalItems.get(source.key);
-        const props=definition
-          ? {...clone(definition.props),...clone(source.runtimeProps??{})}
-          : source.props;
-        await forceTemplateAndProps(doc,tpl,props);
+      const matched=matchCouncilItems(moduleId,plannedItems,createdItems);
+      for(const {doc,plan:{source,props,tpl}} of matched){
+        await forceTemplateAndProps(doc,tpl,props,source.kind);
       }
       return actor;
     }catch(err){

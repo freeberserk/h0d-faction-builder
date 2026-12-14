@@ -1968,11 +1968,30 @@ function systemFromTemplate(t){
   if(Object.prototype.hasOwnProperty.call(s,"uniqueId")) s.uniqueId=foundry.utils.randomID();
   return s;
 }
-async function forceTemplateAndProps(doc,t,props){
+// H0D-01B: the structural defaults belong to Template Manager, not the catalogue.
+function prepareGeneratedEquipmentProps(t,kind,props){
+  const values=clone(props??{});
+  if(!["weapon","armor"].includes(kind))return values;
+  const api=tmApi();
+  if(typeof api?.planEquipmentImprovementDefaults!=="function")
+    throw new Error("H0D : Template Manager compatible avec l'initialisation des améliorations requis.");
+  const plan=api.planEquipmentImprovementDefaults(t,values);
+  if(plan?.applicable!==true || !plan.additions || typeof plan.additions!=="object")
+    throw new Error("H0D : template d'arme ou d'armure non reconnu pour les améliorations.");
+  for(const [key,value] of Object.entries(plan.additions)){
+    if(Object.hasOwn(values,key))throw new Error("H0D : initialisation non additive : "+key);
+    values[key]=clone(value);
+  }
+  return values;
+}
+async function forceTemplateAndProps(doc,t,props,kind=null){
+  const prepared=prepareGeneratedEquipmentProps(t,kind,props);
   const base=clone(t.system??{}); base.template=t.id; base.templateSystemUniqueVersion=templateVersion(t);
   if(Object.prototype.hasOwnProperty.call(base,"uniqueId")) base.uniqueId=doc.system?.uniqueId||foundry.utils.randomID();
+  if(["weapon","armor"].includes(kind))
+    base.props=foundry.utils.mergeObject(clone(base.props??{}),clone(prepared),{inplace:false,insertKeys:true,overwrite:true});
   await doc.update({system:base});
-  const merged=foundry.utils.mergeObject(clone(doc.system?.props??{}),clone(props??{}),{inplace:false,insertKeys:true,overwrite:true});
+  const merged=foundry.utils.mergeObject(clone(doc.system?.props??{}),clone(prepared),{inplace:false,insertKeys:true,overwrite:true});
   await doc.update({"system.template":t.id,"system.templateSystemUniqueVersion":templateVersion(t),"system.props":merged});
 }
 function itemTemplateForKind(kind){ const key=TEMPLATE_KEYS[kind]; return key?template(key):null; }
@@ -2007,14 +2026,17 @@ function equipmentCatalogueAudit(){
     catalogueReady:!!catalog,source:"H0D Catalogue",safe:true};
 }
 
-function itemData(entry,kind,imgOverride=null){
+function itemData(entry,kind,imgOverride=null,overrideProps=undefined){
   const t=itemTemplateForKind(kind);
   if(!t) throw new Error(`Template ${kind} introuvable via H0D Template Manager.`);
   const link=resolveFactionCatalogueItem(entry,kind,catalogueEquipmentApi());
+  const system=systemFromTemplate(t);
+  if(["weapon","armor"].includes(kind))
+    system.props=prepareGeneratedEquipmentProps(t,kind,overrideProps??link.props);
   return {
     name:link.status==="canonique"?link.definition.name:entry.name,
     type:"equippableItem",img:imgOverride||entry.img||t.img||"icons/svg/item-bag.svg",
-    system:systemFromTemplate(t),
+    system,
     flags:{[MODULE_ID]:{generated:true,kind,entryKey:entry.key,sourceTemplateId:t.id,
       catalogueKey:link.key??null,catalogueStatus:link.status,
       catalogueDifferences:link.differences??[]}}
@@ -2034,29 +2056,29 @@ async function buildFactionActor(archetypeKey,{loadoutKey=null,mode="update",vis
   if(chosenLoadout?.archetypeKey && chosenLoadout.archetypeKey !== archetypeKey) throw new Error("Ce loadout n’appartient pas à cet archétype.");
   if(chosenLoadout?.factionKey && chosenLoadout.factionKey !== arch.factionKey) throw new Error("Ce loadout n’appartient pas à cette faction.");
 
+  const baseBuildKey=`${archetypeKey}::${chosenLoadout?.key??"default"}`;
+  // Chaque clic Créer donne une instance indépendante ; aucune fiche précédente modifiée.
+  const buildKey=mode==="create"?baseBuildKey+"::"+foundry.utils.randomID():baseBuildKey;
+  // H0D-01B P0 : conserver l'Actor existant et ses Items jusqu'à une
+  // maintenance vérifiable. Le mode create indépendant n'est pas concerné.
+  const findExisting=()=>mode==="create"?null:Array.from(game.actors??[]).find(a=>a.getFlag(MODULE_ID,"generated")===true && a.getFlag(MODULE_ID,"buildKey")===buildKey);
+  let actor=mode==="create"?null:findExisting();
+  if(actor && mode==="skip") return actor;
+  if(actor) throw new Error("H0D P0 : reconstruction d'un Actor existant suspendue ; utiliser Ignorer ou Créer une instance indépendante.");
+
   const actorTemplate=template(TEMPLATE_KEYS.actor);
+  // Prepare all equipment before creating folders or the Actor. P0 skip/refusals
+  // above remain independent of this new capability.
+  const rows=combineEntries(arch,chosenLoadout);
+  const payload=rows.map(({kind,entry})=>itemData(entry,kind));
   const root=await ensureFolder(ROOT_FOLDER);
   const factionFolder=await ensureFolder(faction.folder||faction.label,root.id);
   const threat=Number(arch.actor?.props?.H0D_Creature_Menace??0);
   const threatFolder=await ensureFolder(`Menace ${threat}`,factionFolder.id);
-  const baseBuildKey=`${archetypeKey}::${chosenLoadout?.key??"default"}`;
-  // Chaque clic Créer donne une instance indépendante ; aucune fiche précédente modifiée.
-  const buildKey=mode==="create"?baseBuildKey+"::"+foundry.utils.randomID():baseBuildKey;
-
-  let actor=mode==="create"?null:Array.from(game.actors??[]).find(a=>a.getFlag(MODULE_ID,"generated")===true && a.getFlag(MODULE_ID,"buildKey")===buildKey);
+  // Relecture après les attentes ; ne constitue pas un verrou multijoueur.
+  actor=findExisting();
   if(actor && mode==="skip") return actor;
-  if(actor && mode==="replace"){ await actor.delete(); actor=null; }
-
-  const oldImages=new Map();
-  if(actor){
-    for(const i of actor.items??[]){
-      if(i.getFlag(MODULE_ID,"generated")!==true) continue;
-      oldImages.set(`${i.getFlag(MODULE_ID,"kind")}::${i.getFlag(MODULE_ID,"entryKey")}`,i.img);
-    }
-    const generated=Array.from(actor.items??[]).filter(i=>i.getFlag(MODULE_ID,"generated")===true);
-    if(generated.length) await actor.deleteEmbeddedDocuments("Item",generated.map(i=>i.id));
-  }
-
+  if(actor) throw new Error("H0D P0 : un Actor correspondant est apparu pendant la préparation ; relancer après contrôle MJ.");
   const baseName=(arch.allLoadouts?.length>1 && chosenLoadout)?arch.label+" — "+chosenLoadout.label:arch.label;
   const instanceCount=mode==="create"?Array.from(game.actors??[]).filter(a=>a.getFlag(MODULE_ID,"generated")===true&&a.getFlag(MODULE_ID,"archetypeKey")===archetypeKey).length:0;
   const displayName=instanceCount>0?`${baseName} — ${instanceCount+1}`:baseName;
@@ -2117,8 +2139,6 @@ async function buildFactionActor(archetypeKey,{loadoutKey=null,mode="update",vis
     [`flags.${MODULE_ID}.sourceDataset`]:arch.sourceDataset||"PNJ_Factions_Menace_1_Foundry"
   });
 
-  const rows=combineEntries(arch,chosenLoadout);
-  const payload=rows.map(({kind,entry})=>itemData(entry,kind,oldImages.get(`${kind}::${entry.key}`)??null));
   const created=payload.length?await actor.createEmbeddedDocuments("Item",payload):[];
   const sourceBySignature=new Map(rows.map(({kind,entry})=>[`${kind}::${entry.key}`,{kind,entry}]));
   for(const doc of created){
@@ -2126,7 +2146,7 @@ async function buildFactionActor(archetypeKey,{loadoutKey=null,mode="update",vis
     const row=sourceBySignature.get(sign);
     if(!row) throw new Error(`Item embarqué non reconnu : ${doc.name} (${sign})`);
     const link=resolveFactionCatalogueItem(row.entry,row.kind,catalogueEquipmentApi());
-    await forceTemplateAndProps(doc,itemTemplateForKind(row.kind),link.props);
+    await forceTemplateAndProps(doc,itemTemplateForKind(row.kind),link.props,row.kind);
   }
   return actor;
 }

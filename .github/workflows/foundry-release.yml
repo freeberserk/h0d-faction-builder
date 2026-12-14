@@ -39,6 +39,7 @@ jobs:
           node tests/visual-variants.mjs
           node --check scripts/h0d-catalogue-links.js
           node tests/catalogue-links.mjs
+          node tests/equipment-improvement-integration.mjs
           python3 -m json.tool data/pillards-rouges.json > /dev/null
           python3 -m json.tool data/culte-renouveau.json > /dev/null
           python3 -m json.tool data/heritiers-soleil.json > /dev/null

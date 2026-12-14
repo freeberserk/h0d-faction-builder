@@ -81,7 +81,7 @@ for(const npc of source.characters){
  }
 }
 const original=await readFile(new URL("../scripts/h0d-council-unique.js",import.meta.url),"utf8");
-const {installCouncilUnique,isLegacyCouncilActor}=await import("data:text/javascript,"+encodeURIComponent(original));
+const {installCouncilUnique,isLegacyCouncilActor,matchCouncilItems}=await import("data:text/javascript,"+encodeURIComponent(original));
 globalThis.game={user:{isGM:true},actors:[]};
 globalThis.ui={notifications:{info:()=>{},warn:()=>{},error:()=>{}}};
 globalThis.foundry={utils:{getRoute:x=>x,escapeHTML:x=>x},
@@ -127,6 +127,7 @@ assert.equal(source.characters.flatMap(c=>c.items).filter(i=>["weapon","armor"].
 for(const [key,expected] of Object.entries({brok:-1.5,eron:3,kael:-1.5,tarek:-1.5})){
  assert.equal(Number(source.characters.find(c=>c.key===key).actor.props.H0D_Creature_Vitesse_Divers),expected);
 }
+let returnMode="reverse", finalItemWrites=0;
 const updated=[],folders=[],templateStub={id:"template",system:{props:{},templateSystemUniqueVersion:1},prototypeToken:{}};
 globalThis.Actor={implementation:{createDocuments:async([payload])=>{
  const items=[];items.get=id=>items.find(x=>x.id===id);
@@ -135,9 +136,14 @@ globalThis.Actor={implementation:{createDocuments:async([payload])=>{
   getFlag:(ns,k)=>actor.flags[ns]?.[k],sheet:{render:()=>{actor.opened=true;}},
   update:async values=>{updated.push(values);if(values.system?.props)actor.system.props=values.system.props;},
   createEmbeddedDocuments:async(_kind,entries)=>{const out=entries.map((data,i)=>({
-    id:"item-"+i,name:data.name,system:{props:{}},
+    id:"item-"+i,name:data.name,system:{props:{}},flags:structuredClone(data.flags),
+    getFlag(ns,key){return this.flags?.[ns]?.[key];},
     update:async x=>{if(x.system?.props)out[i].system.props=x.system.props;}
-  }));items.push(...out);return out;},
+  }));items.push(...out);
+  if(returnMode==="duplicate")return out.map((doc,i)=>i===1?out[0]:doc);
+  if(returnMode==="unknown"){out[0].flags["h0d-faction-builder"].entryKey="unknown";return out;}
+  if(returnMode==="missing")return out.slice(1);
+  return [...out].reverse();},
   delete:async()=>{game.actors=game.actors.filter(x=>x!==actor);}
  };
  game.actors.push(actor);return [actor];
@@ -147,8 +153,8 @@ const council=await installCouncilUnique({
  templateState:()=>({ok:true}),template:()=>templateStub,actorTemplateKey:"actor-creature",
  clone:x=>structuredClone(x),ensureFolder:async(name,parent)=>{const t={name,parent,id:"folder"+folders.length};folders.push(t);return t;},
  systemFromTemplate:()=>({props:{}}),
- forceTemplateAndProps:async(doc,t,p)=>{doc.system.props=structuredClone(p);},
- itemData:(entry,kind)=>({name:entry.name,kind}),notify:()=>{},
+ forceTemplateAndProps:async(doc,t,p)=>{if(doc.id.startsWith("item-"))finalItemWrites++;doc.system.props=structuredClone(p);},
+ itemData:(entry,kind)=>({name:entry.name,kind,flags:{"h0d-faction-builder":{kind,entryKey:entry.key}}}),notify:()=>{},
  getCatalogueDefinition:key=>catalogueAvailable
  ?(key==="marteau-de-brok"?structuredClone(brokCanonical)
  :key==="hache-de-recuperation-brok"&&axeAvailable?structuredClone(axeCanonical)
@@ -166,6 +172,14 @@ axeAvailable=true;
 await assert.rejects(council.create("brok"),/tablier-plaques-forgeron-brok/);
 assert.equal(game.actors.length,0,"Tablier absent : Brok ne doit pas être créé partiellement.");
 tablierAvailable=true;
+for(const mode of ["duplicate","unknown","missing"]){
+  returnMode=mode;
+  const writes=finalItemWrites;
+  await assert.rejects(council.create("brok"),/identité|Tous les objets/);
+  assert.equal(finalItemWrites,writes,"No final Item write with invalid association");
+  assert.equal(game.actors.length,0,"Only the failed new Council creation is cleaned up");
+}
+returnMode="reverse";
 const brok=await council.create("brok");
 assert.equal(brok.items[0].name,"Marteau de Brok");
 assert.equal(brok.items[0].system.props.H0D_Arme_Degats,"1d8");
@@ -291,3 +305,16 @@ assert.equal(council.suggestedAction("maela"),"open");
 assert.equal(game.actors.filter(actor=>actor.name==="Maela").length,1,"Maela must not be duplicated");
 await assert.rejects(council.create("maela"),/existe déjà/);
 console.log("OK: inactive h0d-conseil scope read safely; Maela creation and old Council adoption work.");
+
+// Identity tests independent of Foundry document iteration order.
+const ns="h0d-faction-builder";
+const plan=(kind,key)=>({source:{kind,key},payload:{flags:{[ns]:{kind,entryKey:key}}}});
+const doc=(kind,key,id)=>({id,getFlag:(scope,field)=>scope===ns?({kind,entryKey:key})[field]:undefined});
+const plans=[plan("weapon","same"),plan("armor","same"),plan("object","focus")];
+const docs=[doc("object","focus","c"),doc("armor","same","b"),doc("weapon","same","a")];
+assert.deepEqual(matchCouncilItems(ns,plans,docs).map(x=>x.doc.id),["a","b","c"]);
+assert.throws(()=>matchCouncilItems(ns,[plans[0],plans[0]],docs.slice(0,2)),/dupliquée/);
+assert.throws(()=>matchCouncilItems(ns,[{...plans[0],payload:plans[1].payload}],docs.slice(0,1)),/incohérente/);
+assert.throws(()=>matchCouncilItems(ns,plans,[docs[0],docs[1],doc("weapon","same","b")]),/dupliquée/);
+assert.throws(()=>matchCouncilItems(ns,plans,[docs[0],docs[1],doc("weapon","","a")]),/invalide/);
+console.log("OK — Conseil : retour inversé, identités stables et refus avant injection en cas d'association invalide.");

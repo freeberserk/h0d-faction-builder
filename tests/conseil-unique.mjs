@@ -81,7 +81,7 @@ for(const npc of source.characters){
  }
 }
 const original=await readFile(new URL("../scripts/h0d-council-unique.js",import.meta.url),"utf8");
-const {installCouncilUnique,isLegacyCouncilActor,matchCouncilItems}=await import("data:text/javascript,"+encodeURIComponent(original));
+const {installCouncilUnique,isLegacyCouncilActor,matchCouncilItems,councilDifficultyProps}=await import("data:text/javascript,"+encodeURIComponent(original));
 globalThis.game={user:{isGM:true},actors:[]};
 globalThis.ui={notifications:{info:()=>{},warn:()=>{},error:()=>{}}};
 globalThis.foundry={utils:{getRoute:x=>x,escapeHTML:x=>x},
@@ -128,8 +128,24 @@ for(const [key,expected] of Object.entries({brok:-1.5,eron:3,kael:-1.5,tarek:-1.
  assert.equal(Number(source.characters.find(c=>c.key===key).actor.props.H0D_Creature_Vitesse_Divers),expected);
 }
 let returnMode="reverse", finalItemWrites=0;
-const updated=[],folders=[],templateStub={id:"template",system:{props:{},templateSystemUniqueVersion:1},prototypeToken:{}};
+const ddKey="H0D_Creature_DD_Capacites";
+const ddField={key:ddKey,type:"numberField",defaultValue:"0"};
+const updated=[],folders=[],templateStub={id:"template",system:{body:{contents:[[ddField]]},props:{},templateSystemUniqueVersion:1},prototypeToken:{}};
+for(const value of ["17",17,0,"0","",null]){
+  const explicit=Object.freeze({[ddKey]:value});
+  assert.deepEqual(councilDifficultyProps(templateStub,explicit),explicit);
+}
+const neutral=Object.freeze({unrelated:4});
+assert.deepEqual(councilDifficultyProps({toObject:()=>templateStub},neutral),{unrelated:4,[ddKey]:"0"});
+assert.deepEqual(councilDifficultyProps({system:{props:{[ddKey]:"19"}}},neutral),{unrelated:4,[ddKey]:"19"});
+assert.equal(Object.hasOwn(neutral,ddKey),false);
+assert.deepEqual(templateStub.system.props,{});
+for(const fields of [[],[ddField,ddField],[{...ddField,type:"label"}],[{...ddField,defaultValue:"16"}]]){
+  assert.throws(()=>councilDifficultyProps({system:{body:fields}},neutral),/champ DD/);
+}
+let initialDD;
 globalThis.Actor={implementation:{createDocuments:async([payload])=>{
+ initialDD=payload.system.props[ddKey];
  const items=[];items.get=id=>items.find(x=>x.id===id);
  const actor={id:"created-"+payload.name,name:payload.name,img:payload.img,prototypeToken:payload.prototypeToken,
   system:{props:{}},items,flags:payload.flags,
@@ -172,6 +188,12 @@ axeAvailable=true;
 await assert.rejects(council.create("brok"),/tablier-plaques-forgeron-brok/);
 assert.equal(game.actors.length,0,"Tablier absent : Brok ne doit pas être créé partiellement.");
 tablierAvailable=true;
+const previousFolders=folders.length;
+templateStub.system.body.contents=[];
+await assert.rejects(council.create("brok"),/champ DD/);
+assert.equal(folders.length,previousFolders);
+assert.equal(game.actors.length,0);
+templateStub.system.body.contents=[[ddField]];
 for(const mode of ["duplicate","unknown","missing"]){
   returnMode=mode;
   const writes=finalItemWrites;
@@ -241,6 +263,13 @@ assert.equal(eronLance.system.props.H0D_Arme_Traits_Table["0"].H0D_Arme_Trait_Va
 assert.equal(eronLance.system.props.H0D_Arme_Equipee,true);
 assert.equal(eronLance.system.props.H0D_Arme_Active,false);
 assert.equal(createdEron.items.length,5);
+const tarek=await council.create("tarek");
+assert.equal(initialDD,"0","DC initialized in the new actor payload");
+assert.equal(tarek.system.props[ddKey],"0","DC survives template application");
+assert.equal(tarek.system.props.H0D_Creature_Menace,"4");
+assert.equal(Object.hasOwn(getNpc("tarek").actor.props,ddKey),false);
+assert.equal(tarek.items.length,6);
+assert.equal(createdEron.system.props[ddKey],"0");
 const kael=source.characters.find(x=>x.key==="kael");
 const older={id:kael.sourceActorId,name:kael.name,img:"custom.png",items:[],system:{props:{PV:33}},flags:{},
  getFlag:()=>undefined,update:async function(changes){this.flags["h0d-faction-builder"]={councilUnique:true,councilKey:"kael"};this.edits=changes;}};

@@ -62,6 +62,26 @@ export function matchCouncilItems(moduleId, plannedItems, createdItems) {
   return Array.from(expected,([signature,plan])=>({doc:matched.get(signature),plan}));
 }
 
+// The Creature template uses "0" to select the recommended DC. Only seed
+// missing inputs on new Council actors, never an effective DC or a saved actor.
+export function councilDifficultyProps(template,props){
+  const key="H0D_Creature_DD_Capacites";
+  if(Object.hasOwn(props,key))return {...props};
+  const system=typeof template.toObject==="function"?template.toObject().system:template.system;
+  if(Object.hasOwn(system?.props??{},key))return {...props,[key]:system.props[key]};
+  const fields=[];
+  function walk(node){
+    if(!node || typeof node!=="object")return;
+    if(node.key===key)fields.push(node);
+    for(const child of Object.values(node))walk(child);
+  }
+  walk(system?.header);
+  walk(system?.body);
+  if(fields.length!==1 || fields[0].type!=="numberField" || fields[0].defaultValue!=="0")
+    throw new Error("H0D Conseil : champ DD absent, ambigu ou sans valeur neutre reconnue.");
+  return {...props,[key]:fields[0].defaultValue};
+}
+
 export async function installCouncilUnique({
   moduleId,rootFolder,templateState,template,actorTemplateKey,
   clone,ensureFolder,systemFromTemplate,forceTemplateAndProps,itemData,notify,
@@ -131,6 +151,12 @@ export async function installCouncilUnique({
       return {source,props,tpl,payload:itemData(source,source.kind,null,props)};
     });
     indexCouncilPlans(moduleId,plannedItems);
+    const perceptionProps=perceptionPropsForActor
+      ? perceptionPropsForActor(key,e.actor.props,{unique:true,name:e.name})
+      : {};
+    const actorProps=councilDifficultyProps(t,{...perceptionProps,...e.actor.props});
+    const system=systemFromTemplate(t);
+    system.props={...system.props,H0D_Creature_DD_Capacites:actorProps.H0D_Creature_DD_Capacites};
     const folder=await councilFolder();
     const token=clone(t.prototypeToken??{});
     token.name=e.name;token.actorLink=false;
@@ -139,16 +165,13 @@ export async function installCouncilUnique({
     try{
       const [created]=await Actor.implementation.createDocuments([{
         name:e.name,type:"character",img:e.image.portrait,folder:folder.id,
-        system:systemFromTemplate(t),prototypeToken:token,
+        system,prototypeToken:token,
         flags:{[moduleId]:{councilUnique:true,councilKey:key,
           sourceActorId:e.sourceActorId,sourceDataset:data.schema,
           generated:false,referenceVersion:"1"}}
       }]);
       actor=created;
-      const perceptionProps=perceptionPropsForActor
-        ? perceptionPropsForActor(key,e.actor.props,{unique:true,name:e.name})
-        : {};
-      await forceTemplateAndProps(actor,t,{...perceptionProps,...e.actor.props});
+      await forceTemplateAndProps(actor,t,actorProps);
       // Construction des 52 équipements à partir des templates courants.
       // Aucun cache CSB issu de l'ancien export n'est réutilisé.
       const payload=plannedItems.map(item=>item.payload);
